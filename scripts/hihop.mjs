@@ -2,6 +2,7 @@
 import { spawn, execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
+import { isIP } from 'node:net';
 import {
   access,
   chmod,
@@ -34,6 +35,8 @@ const logFile = path.join(logDir, 'hihop.log');
 const server = path.join(root, 'dist/server.js');
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const quote = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
+const usage =
+  '用法：hihop start|stop|restart|status\n终端代理：eval "$(hihop proxy on)"（启用）或 eval "$(hihop proxy off)"（恢复）';
 
 try {
   loadEnvFile(path.join(root, '.env'));
@@ -272,6 +275,73 @@ async function status() {
   console.log(`管理页面：http://127.0.0.1:${state.port} · 日志：${logFile}`);
 }
 
+// Emit sh-compatible assignments: only the calling shell can change its own
+// environment. Never interpolate existing environment values or credentials.
+async function proxyEnv(action) {
+  const pairs = ['http_proxy', 'https_proxy', 'all_proxy', 'no_proxy'];
+  const names = pairs.flatMap((name) => [name, name.toUpperCase()]);
+  const lines = [];
+  if (action === 'off') {
+    lines.push('if [ "${_hihop_proxy_active-}" = 1 ]; then');
+    for (const name of names) {
+      const saved = `_hihop_saved_${name}`;
+      lines.push(
+        `  case "\${${saved}-}" in x*) export ${name}="\${${saved}#x}" ;; *) unset ${name} ;; esac`,
+        `  unset ${saved}`,
+      );
+    }
+    lines.push('  unset _hihop_proxy_active', 'fi');
+  } else if (action === 'on') {
+    let listener;
+    try {
+      listener = JSON.parse(
+        await readFile(path.join(home, 'config.json'), 'utf8'),
+      ).socks;
+    } catch (error) {
+      if (error.code !== 'ENOENT')
+        throw new Error('无法读取 HiHop 代理监听配置');
+      listener = { host: '127.0.0.1', port: 1080 };
+    }
+    const { host, port } = listener ?? {};
+    if (
+      typeof host !== 'string' ||
+      !isIP(host) ||
+      !Number.isInteger(port) ||
+      port < 1 ||
+      port > 65535
+    )
+      throw new Error('HiHop 代理监听地址或端口无效');
+    if (listener.auth)
+      console.error(
+        '已启用代理认证；请通过客户端单独提供凭据，脚本不会导出密码。',
+      );
+    const address =
+      host === '0.0.0.0' ? '127.0.0.1' : host === '::' ? '::1' : host;
+    const endpoint = `${isIP(address) === 6 ? `[${address.replaceAll('%', '%25')}]` : address}:${port}`;
+    lines.push('if [ "${_hihop_proxy_active-}" != 1 ]; then');
+    for (const name of names)
+      lines.push(`  _hihop_saved_${name}="\${${name}+x}\${${name}-}"`);
+    lines.push('  _hihop_proxy_active=1', 'fi');
+    for (const name of names) {
+      const lower = name.toLowerCase();
+      if (lower === 'no_proxy') continue;
+      // Plain HTTP clients don't normally issue CONNECT, so use SOCKS there.
+      const scheme = lower === 'https_proxy' ? 'http' : 'socks5h';
+      lines.push(`export ${name}=${quote(`${scheme}://${endpoint}`)}`);
+    }
+    // Merge both original bypass lists. Repeated activation must not grow them.
+    lines.push('no_proxy=localhost,127.0.0.1,::1');
+    for (const saved of ['_hihop_saved_no_proxy', '_hihop_saved_NO_PROXY'])
+      lines.push(
+        `case "\${${saved}}" in x?*) no_proxy="$no_proxy,\${${saved}#x}" ;; esac`,
+      );
+    lines.push('export no_proxy NO_PROXY="$no_proxy"');
+  } else {
+    throw new Error(usage);
+  }
+  console.log(lines.join('\n'));
+}
+
 async function install() {
   await privateDir(home);
   const source = path.resolve(root, process.env.HIHOP_DATA_DIR ?? 'data');
@@ -319,14 +389,17 @@ async function install() {
       if (e.code !== 'ENOENT') throw e;
     });
   }
-  console.log(`已安装 ${launcher}；使用 hihop start|stop|restart|status`);
+  console.log(`已安装 ${launcher}；使用 hihop --help 查看命令`);
 }
 
 try {
   const command = process.argv[2];
-  if (process.argv.length > 3)
-    throw new Error('用法：hihop start|stop|restart|status');
+  if (process.argv.length > (command === 'proxy' ? 4 : 3))
+    throw new Error(usage);
   switch (command) {
+    case 'proxy':
+      await proxyEnv(process.argv[3]);
+      break;
     case 'install':
       await withLock(install);
       break;
@@ -347,14 +420,13 @@ try {
       break;
     case '--help':
     case '-h':
-      console.log(
-        `用法：hihop start|stop|restart|status\n配置：${home}\n日志：${logFile}`,
-      );
+      console.log(`${usage}\n配置：${home}\n日志：${logFile}`);
       break;
     default:
-      throw new Error('用法：hihop start|stop|restart|status');
+      throw new Error(usage);
   }
 } catch (error) {
+  if (process.argv[2] === 'proxy') console.log('false'); // Propagate errors through eval.
   console.error(error.message);
   process.exitCode = 1;
 }

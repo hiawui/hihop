@@ -140,7 +140,7 @@ function pairs(value: string, map: (v: string) => any): Data {
 const titles: Record<string, string[]> = {
   overview: ['运行概览', '配置好出口，让每个连接各就其位。'],
   proxy: ['配置管理', '管理当前配置的代理节点、DNS 和 hosts。'],
-  settings: ['监听设置', '仅提供 SOCKS5 TCP 入口，Web 管理独立运行。'],
+  settings: ['监听设置', 'SOCKS5 与 HTTP CONNECT 共用端口和认证。HTTP 仅支持 CONNECT 隧道，不支持普通 HTTP 请求转发。'],
 };
 function routeHash(section = tab, child = proxyTab): string {
   return `#/${section}${section === 'proxy' ? `/${child}` : ''}`;
@@ -192,7 +192,7 @@ const selectedName = () =>
       ? '直连'
       : '拒绝连接';
 function overview(): string {
-  return `<div class="cards"><div class="card"><small>代理服务</small><div class="metric" id="service-state">—</div><p id="listener">正在读取状态</p></div><div class="card"><small>已配置节点</small><div class="metric">${config.nodes.length}</div><p>节点配置不代表实际在线</p></div><div class="card"><small>当前出口</small><div class="metric">${esc(selectedName())}</div><p>${config.selection.mode === 'auto' ? '自动选择最低延迟节点' : '手动选择'}</p></div></div><section class="panel"><div class="toolbar"><h2>服务控制</h2><div class="actions"><button data-action="stop" disabled>停止代理</button><button class="primary" data-action="start" disabled>启动代理</button></div></div><p>SOCKS5 监听 ${esc(config.socks.host)}:${config.socks.port}。切换节点或配置仅影响新连接；停止代理或修改监听、认证会关闭现有连接。</p></section><section class="panel"><h2>开始使用</h2><p>在配置管理中添加节点，或直接导入 Clash 配置文件及 HTTP(S) 地址。每份配置独立保存节点选择、DNS 与 hosts。</p><a class="button" href="${routeHash('proxy', 'nodes')}" data-tab="proxy" data-proxy-tab="nodes">配置管理</a></section>`;
+  return `<div class="cards"><div class="card"><small>代理服务</small><div class="metric" id="service-state">—</div><p id="listener">正在读取状态</p></div><div class="card"><small>已配置节点</small><div class="metric">${config.nodes.length}</div><p>节点配置不代表实际在线</p></div><div class="card"><small>当前出口</small><div class="metric">${esc(selectedName())}</div><p>${config.selection.mode === 'auto' ? '自动选择最低延迟节点' : '手动选择'}</p></div></div><section class="panel"><div class="toolbar"><h2>服务控制</h2><div class="actions"><button data-action="stop" disabled>停止代理</button><button class="primary" data-action="start" disabled>启动代理</button></div></div><p>SOCKS5 / HTTP CONNECT 共用 ${esc(config.socks.host)}:${config.socks.port}。切换节点或配置仅影响新连接；停止代理或修改监听、认证会关闭现有连接。</p></section><section class="panel"><h2>开始使用</h2><p>在配置管理中添加节点，或直接导入 Clash 配置文件及 HTTP(S) 地址。每份配置独立保存节点选择、DNS 与 hosts。</p><a class="button" href="${routeHash('proxy', 'nodes')}" data-tab="proxy" data-proxy-tab="nodes">配置管理</a></section>`;
 }
 type ImportType = 'url' | 'file' | 'blank';
 function importForm(type: ImportType): string {
@@ -271,7 +271,7 @@ function content(section = tab): string {
         .join('\n'),
     )}</textarea></label><p class="hint">格式为 域名 = IP。hosts 随当前配置独立保存，DNS 关闭时仍可生效。</p></form>`;
   if (section === 'settings')
-    return `<form id="settings-form" class="panel"><h2>SOCKS5 监听</h2><div class="form-grid"><label>绑定 IP<input name="host" value="${esc(config.socks.host)}" required></label><label>端口<input name="port" type="number" min="1" max="65535" value="${config.socks.port}" required></label><label class="full"><input name="auth" type="checkbox" ${config.socks.auth ? 'checked' : ''}>启用用户名 / 密码认证（非回环监听必须启用）</label><label>用户名<input name="username" value="${esc(config.socks.auth?.username ?? '')}" autocomplete="off"></label><label>密码<input name="password" type="password" placeholder="${config.socks.auth ? '留空保留原密码' : '输入密码'}" autocomplete="new-password"></label><label>日志级别<select name="logLevel">${['silent', 'error', 'warning', 'info', 'debug'].map((l) => `<option ${config.logLevel === l ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div><p class="hint">监听、认证与日志设置对所有配置生效。Clash 文件中的监听端口会被忽略。Web 管理默认仅回环监听。</p><div class="divider"></div><button class="primary">保存监听设置</button></form>`;
+    return `<form id="settings-form" class="panel"><h2>代理监听</h2><div class="form-grid"><label>绑定 IP<input name="host" value="${esc(config.socks.host)}" required></label><label>端口<input name="port" type="number" min="1" max="65535" value="${config.socks.port}" required></label><label class="full"><input name="auth" type="checkbox" ${config.socks.auth ? 'checked' : ''}>启用用户名 / 密码认证（非回环监听必须启用）</label><label>用户名<input name="username" value="${esc(config.socks.auth?.username ?? '')}" autocomplete="off"></label><label>密码<input name="password" type="password" placeholder="${config.socks.auth ? '留空保留原密码' : '输入密码'}" autocomplete="new-password"></label><label>日志级别<select name="logLevel">${['silent', 'error', 'warning', 'info', 'debug'].map((l) => `<option ${config.logLevel === l ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div><p class="hint">使用 HTTP CONNECT 认证时，用户名不能含冒号，密码可以。监听、认证与日志设置对所有配置生效。Clash 文件中的监听端口会被忽略。Web 管理仅回环监听。</p><div class="divider"></div><button class="primary">保存监听设置</button></form>`;
   return '';
 }
 function nodeLatency(id: string): string {

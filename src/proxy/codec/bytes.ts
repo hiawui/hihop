@@ -15,9 +15,8 @@ export class ByteReader {
     private signal?: AbortSignal,
     private timeout = 15000,
   ) {}
-  async read(n: number, eof = false): Promise<Buffer | null> {
+  private async fill(n: number, eof = false): Promise<boolean> {
     invariant(n >= 0 && n <= 65536, '协议长度超限');
-    if (!n) return Buffer.alloc(0);
     while (this.pending.length < n) {
       this.signal?.throwIfAborted();
       const chunk = this.stream.read() as Buffer | null;
@@ -31,7 +30,7 @@ export class ByteReader {
       }
       if (this.stream.readableEnded || this.stream.destroyed) {
         if (this.stream.errored) throw this.stream.errored;
-        if (eof && !this.pending.length) return null;
+        if (eof && !this.pending.length) return false;
         throw new AppError('TRUNCATED_STREAM', '协议帧被截断');
       }
       await new Promise<void>((resolve, reject) => {
@@ -60,9 +59,38 @@ export class ByteReader {
         this.signal?.addEventListener('abort', aborted, { once: true });
       });
     }
+    return true;
+  }
+  async firstByte(): Promise<number> {
+    await this.fill(1);
+    return this.pending[0];
+  }
+  async read(n: number, eof = false): Promise<Buffer | null> {
+    if (!(await this.fill(n, eof))) return null;
     const result = this.pending.subarray(0, n);
     this.pending = this.pending.subarray(n);
     return result;
+  }
+  // Scan incrementally; bytes after the delimiter stay available for the tunnel.
+  async through(delimiter: Buffer, limit: number): Promise<Buffer> {
+    const head = Buffer.allocUnsafe(limit);
+    let offset = 0;
+    while (offset < limit) {
+      await this.fill(1);
+      const count = this.pending.copy(head, offset, 0, limit - offset);
+      const end = offset + count;
+      const at = head
+        .subarray(0, end)
+        .indexOf(delimiter, Math.max(0, offset - delimiter.length + 1));
+      if (at >= 0) {
+        const consumed = at + delimiter.length;
+        this.pending = this.pending.subarray(consumed - offset);
+        return head.subarray(0, consumed);
+      }
+      this.pending = this.pending.subarray(count);
+      offset = end;
+    }
+    throw new AppError('HEADER_TOO_LARGE', '请求头过大');
   }
   async exact(n: number): Promise<Buffer> {
     return (await this.read(n))!;

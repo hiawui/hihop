@@ -8,7 +8,8 @@ import {
   socksReply,
   connectStreams,
 } from './inbound/socks5.js';
-import { guardStream } from './codec/bytes.js';
+import { httpHandshake, httpReply } from './inbound/http-connect.js';
+import { ByteReader, guardStream } from './codec/bytes.js';
 import { socketConnect, nodeTransport } from './transport/socket.js';
 import { ssOutbound } from './outbound/ss.js';
 import { vmessOutbound } from './outbound/vmess/protocol.js';
@@ -109,7 +110,18 @@ export class ProxyService {
     router: Router,
     signal: AbortSignal,
   ): Promise<void> {
-    const target = await socksHandshake(socket, router.config, signal);
+    const reader = new ByteReader(socket, signal);
+    const first = await reader.firstByte();
+    const http = first !== 5;
+    if (http && (first < 0x41 || first > 0x5a))
+      throw new AppError('INBOUND_PROTOCOL', '仅支持 SOCKS5 或 HTTP CONNECT');
+    // Bound handshake duration even if a client trickles one byte at a time.
+    const timer = setTimeout(() => socket.destroy(), 15000).unref();
+    const target = await (http ? httpHandshake : socksHandshake)(
+      socket,
+      router.config,
+      reader,
+    ).finally(() => clearTimeout(timer));
     let outbound: Duplex | undefined;
     try {
       const route = await router.route(target, signal);
@@ -141,7 +153,8 @@ export class ProxyService {
         }
       }
       signal.throwIfAborted();
-      await socksReply(socket, 0);
+      if (http) await httpReply(socket, 200);
+      else await socksReply(socket, 0);
       socket.setTimeout(120000);
       outbound.on('error', (error) => {
         this.failure(error, router);
@@ -150,6 +163,12 @@ export class ProxyService {
     } catch (error) {
       outbound?.destroy();
       const code = (error as NodeJS.ErrnoException).code;
+      if (http) {
+        const status =
+          code === 'RULE_REJECT' ? 403 : code === 'ETIMEDOUT' ? 504 : 502;
+        if (!socket.destroyed) await httpReply(socket, status).catch(() => {});
+        throw error;
+      }
       const reply =
         code === 'RULE_REJECT'
           ? 2

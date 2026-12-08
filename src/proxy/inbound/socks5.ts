@@ -12,9 +12,8 @@ const equal = (a: Buffer, b: string) => {
 export async function socksHandshake(
   socket: Socket,
   config: Config,
-  signal: AbortSignal,
+  reader: ByteReader,
 ): Promise<Destination> {
-  const reader = new ByteReader(socket, signal);
   const greeting = await reader.exact(2);
   invariant(greeting[0] === 5 && greeting[1] > 0, '仅支持 SOCKS5');
   const methods = await reader.exact(greeting[1]);
